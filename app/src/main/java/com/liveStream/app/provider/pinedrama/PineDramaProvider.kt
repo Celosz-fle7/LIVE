@@ -409,6 +409,8 @@ class PineDramaProvider : DramaProvider {
             .addQueryParameter("os", "android")
             .addQueryParameter("os_version", "16")
             .addQueryParameter("device_type", "Infinix X6870")
+            .addQueryParameter("device_id", "7514640337227908615")
+            .addQueryParameter("iid", "7709358062208894772")
             .addQueryParameter("language", "id")
             .addQueryParameter("app_language", "id")
             .addQueryParameter("locale", "id-ID")
