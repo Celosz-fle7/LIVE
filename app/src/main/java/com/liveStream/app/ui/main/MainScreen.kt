@@ -86,6 +86,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -558,20 +559,24 @@ private fun DiscoverPage(
             }
 
             val pullRefreshState = rememberPullToRefreshState()
-            if (pullRefreshState.isRefreshing) {
-                LaunchedEffect(true) {
+            var refreshTriggered by remember { mutableStateOf(false) }
+            LaunchedEffect(pullRefreshState.isRefreshing) {
+                if (pullRefreshState.isRefreshing && !refreshTriggered) {
+                    refreshTriggered = true
                     onIntent(MainIntent.Refresh)
                 }
             }
             LaunchedEffect(state.isRefreshing) {
-                if (!state.isRefreshing && pullRefreshState.isRefreshing) {
+                if (!state.isRefreshing && refreshTriggered) {
                     pullRefreshState.endRefresh()
+                    refreshTriggered = false
                 }
             }
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .clipToBounds()
                     .nestedScroll(pullRefreshState.nestedScrollConnection)
             ) {
                 LazyVerticalGrid(
@@ -596,12 +601,14 @@ private fun DiscoverPage(
                         }
                     }
                 }
-                PullToRefreshContainer(
-                    state = pullRefreshState,
-                    modifier = Modifier.align(Alignment.TopCenter),
-                    containerColor = Color(0xFF1A1D26),
-                    contentColor = AccentRed
-                )
+                if (pullRefreshState.progress > 0f || pullRefreshState.isRefreshing) {
+                    PullToRefreshContainer(
+                        state = pullRefreshState,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                        containerColor = Color(0xFF1A1D26),
+                        contentColor = AccentRed
+                    )
+                }
             }
         }
     }
