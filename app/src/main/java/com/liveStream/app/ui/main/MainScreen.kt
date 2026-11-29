@@ -469,10 +469,6 @@ private fun DiscoverPage(
                     )
                 }
             }
-            Spacer(Modifier.weight(1f))
-            IconButton(onClick = { onIntent(MainIntent.Refresh) }) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Muat ulang", tint = TextSecondary)
-            }
         }
 
         Spacer(Modifier.height(6.dp))
