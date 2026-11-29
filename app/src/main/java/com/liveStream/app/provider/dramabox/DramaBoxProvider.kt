@@ -107,7 +107,8 @@ class DramaBoxProvider : DramaProvider {
             }
         } else {
             when (tabId) {
-                "vip", "dubbing" -> collectRecommendBooks(pageNo = page, out = raw)
+                "vip" -> collectRecommendBooks(pageNo = page, out = raw)
+                "dubbing" -> Unit
                 else -> collectChannel(pageNo = page, out = raw)
             }
         }
@@ -118,8 +119,8 @@ class DramaBoxProvider : DramaProvider {
         }
         FeedPage(
             items = items,
-            nextCursor = (page + 1).toString(),
-            hasMore = raw.isNotEmpty()
+            nextCursor = if (tabId == "dubbing") "" else (page + 1).toString(),
+            hasMore = tabId != "dubbing" && raw.isNotEmpty()
         )
     }
 
