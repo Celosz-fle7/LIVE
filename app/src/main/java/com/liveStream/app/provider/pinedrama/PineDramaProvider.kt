@@ -34,7 +34,13 @@ class PineDramaProvider : DramaProvider {
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    private class CatalogSession {
+        val seenIds = mutableListOf<String>()
+        var requestCount = 0
+    }
+
     private val totalEpisodeCache = ConcurrentHashMap<String, Int>()
+    private val catalogSessions = ConcurrentHashMap<String, CatalogSession>()
     private var cachedLadders: List<FilterLadder> = emptyList()
 
     private val userAgent =
@@ -55,17 +61,46 @@ class PineDramaProvider : DramaProvider {
 
     override suspend fun getFeed(tabId: String, cursor: String): FeedPage = withContext(Dispatchers.IO) {
         val scene = tabId.ifBlank { "1" }
+        val session = catalogSessions.getOrPut(scene) { CatalogSession() }
+        val isReset = cursor.isBlank()
+        val (dramaRequestType, currentCollections, collectionCount, reqCount) = synchronized(session) {
+            if (isReset) {
+                session.seenIds.clear()
+                session.requestCount = 1
+            } else {
+                session.requestCount += 1
+            }
+            listOf(
+                if (isReset) "init_fetch" else "load_more",
+                if (isReset) "" else session.seenIds.takeLast(20).joinToString(","),
+                if (isReset) "0" else session.seenIds.size.toString(),
+                session.requestCount.toString()
+            )
+        }
+        val apiCursor = if (cursor.startsWith("__session__:")) "" else cursor
         val url = buildUrl(
             "/tiktok/md/mini_drama_center/v1/",
             mapOf(
                 "scene" to scene,
                 "category_id" to if (scene == "2") "101" else "0",
-                "cursor" to cursor,
-                "count" to "15"
+                "cursor" to apiCursor,
+                "count" to "15",
+                "drama_request_type" to dramaRequestType,
+                "drama_current_collections" to currentCollections,
+                "collection_count_in_session" to collectionCount,
+                "request_count_in_session" to reqCount
             )
         )
         val json = JSONObject(execGetText(url))
-        parseCollectionPage(json)
+        val page = parseCollectionPage(json)
+        synchronized(session) {
+            session.seenIds.addAll(page.items.map { it.mediaId })
+        }
+        if (page.hasMore && page.nextCursor.isBlank()) {
+            page.copy(nextCursor = "__session__:$reqCount")
+        } else {
+            page
+        }
     }
 
     override suspend fun getForYouTabs(): List<TabSpec> = listOf(

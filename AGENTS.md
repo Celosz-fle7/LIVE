@@ -7,7 +7,9 @@
 - **Dilarang Mengubah Wadah:** Jangan menyentuh `:core-contract`, `MainScreen.kt`, `MainMvi.kt`, atau `PlayerActivity.kt` saat menambah provider baru, kecuali ada permintaan fitur UI global dari user.
 - **Dekriptor & Proxy Terisolasi:** Jika provider memakai request signing (misal `MeloloSigner`) atau dekripsi stream biner/CENC (`MeloloCencProxy`), taruh di dalam folder `provider/<nama_provider>/` atau `core-rust/` — bukan di `PlayerActivity`.
 
-## 2. Kontrak Wajib Setiap Provider (`DramaProvider`)
+## 2. Kontrak Wajib Setiap Provider (`DramaProvider`) — 1:1 Pure Server Mirror
+Prinsip **Pure Server Mirror (1:1 Mirror)** berlaku bukan hanya pada URL endpoint, tetapi juga pada **alur logika** aplikasi asli (rotasi dinamis saat reload/refresh, parameter sesi/impresi seperti `drama_request_type` / `device_id` / `iid`, serta alur cursor/paginasi — dilarang baku/kaku atau memotong/mengacak hasil server secara lokal).
+
 Setiap provider yang masuk ke `ProviderRegistry` wajib mengimplementasikan kontrak lengkap berikut:
 1. **`iconUrl`:** URL logo resmi provider dari internet (teruji HTTP 200).
 2. **`getTabs()` & `getFeed()`:** Peta tab sesuai aplikasi asli + pagination `nextCursor` & `hasMore` (tidak boleh mentok halaman 1).
