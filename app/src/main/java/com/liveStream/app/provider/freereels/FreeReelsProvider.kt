@@ -22,6 +22,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -59,44 +60,84 @@ class FreeReelsProvider : DramaProvider {
 
     override suspend fun getFeed(tabId: String, cursor: String): FeedPage = withContext(Dispatchers.IO) {
         ensureAuth()
-        val page = cursor.toIntOrNull()?.coerceAtLeast(1) ?: 1
 
-        if (tabId == "516" && page > 1) {
-            val offset = (page - 2) * 10
+        if (cursor.startsWith("feed:")) {
+            val payload = cursor.removePrefix("feed:")
+            val sep = payload.indexOf('|')
+            val moduleKey = if (sep > 0) payload.substring(0, sep) else ""
+            val nextToken = if (sep > 0) payload.substring(sep + 1) else ""
             val body = JSONObject().apply {
-                put("module_key", "612")
-                put("offset", offset)
+                put("module_key", moduleKey)
+                put("next", nextToken)
             }
             val json = execPost("/homepage/v2/tab/feed", body)
-            val arr = json.optJSONObject("data")?.optJSONArray("items")
-                ?: json.optJSONObject("data")?.optJSONArray("list")
+            val data = json.optJSONObject("data")
+            val arr = data?.optJSONArray("items")
+                ?: data?.optJSONArray("list")
                 ?: JSONArray()
             val items = parseDramaArray(arr)
+            val pageInfo = data?.optJSONObject("page_info")
+            val next2 = pageInfo?.optString("next").orEmpty()
+            val hasMore = (pageInfo?.optBoolean("has_more", false) == true) && next2.isNotBlank() && items.isNotEmpty()
             return@withContext FeedPage(
                 items = items,
-                nextCursor = (page + 1).toString(),
-                hasMore = items.size >= 10
+                nextCursor = if (hasMore) "feed:$moduleKey|$next2" else "",
+                hasMore = hasMore
             )
         }
 
-        val pos = when (tabId) {
-            "597" -> (1 + (page - 1) * 30).toString()
-            "547" -> (10001 + (page - 1) * 10).toString()
-            else -> (10000 + (page - 1) * 10).toString()
+        if (tabId == "597") {
+            val pos = cursor.removePrefix("pos:").toIntOrNull()?.coerceAtLeast(1) ?: 1
+            val json = execGet("/homepage/v2/tab/index?tab_key=597&position_index=$pos")
+            val modules = json.optJSONObject("data")?.optJSONArray("items") ?: JSONArray()
+            val collected = mutableListOf<MediaItem>()
+            for (i in 0 until modules.length()) {
+                val mod = modules.optJSONObject(i) ?: continue
+                val modItems = mod.optJSONArray("items") ?: continue
+                collected.addAll(parseDramaArray(modItems))
+            }
+            val unique = collected.distinctBy { it.mediaId }
+            return@withContext FeedPage(
+                items = unique,
+                nextCursor = if (unique.isNotEmpty()) "pos:${pos + 30}" else "",
+                hasMore = unique.isNotEmpty()
+            )
         }
+
+        val pos = if (tabId == "547") "10001" else "10000"
         val json = execGet("/homepage/v2/tab/index?tab_key=$tabId&position_index=$pos")
-        val modules = json.optJSONObject("data")?.optJSONArray("items") ?: JSONArray()
+        val data = json.optJSONObject("data")
+        val modules = data?.optJSONArray("items") ?: JSONArray()
         val collected = mutableListOf<MediaItem>()
+        var lastModuleKey = ""
+        var lastNext = ""
+        var lastHasMore = false
         for (i in 0 until modules.length()) {
             val mod = modules.optJSONObject(i) ?: continue
+            val mk = mod.optString("module_key").ifBlank { mod.optString("key") }
+            if (mk.isNotBlank()) lastModuleKey = mk
+            val modPageInfo = mod.optJSONObject("page_info")
+            if (modPageInfo != null) {
+                val n = modPageInfo.optString("next")
+                if (n.isNotBlank()) {
+                    lastNext = n
+                    lastHasMore = modPageInfo.optBoolean("has_more", false)
+                }
+            }
             val modItems = mod.optJSONArray("items") ?: continue
             collected.addAll(parseDramaArray(modItems))
         }
+        if (lastNext.isBlank()) {
+            val dataPageInfo = data?.optJSONObject("page_info")
+            lastNext = dataPageInfo?.optString("next").orEmpty()
+            lastHasMore = dataPageInfo?.optBoolean("has_more", false) == true
+        }
         val unique = collected.distinctBy { it.mediaId }
+        val canContinue = lastHasMore && lastModuleKey.isNotBlank() && lastNext.isNotBlank()
         FeedPage(
             items = unique,
-            nextCursor = (page + 1).toString(),
-            hasMore = unique.size >= 10
+            nextCursor = if (canContinue) "feed:$lastModuleKey|$lastNext" else "",
+            hasMore = canContinue
         )
     }
 
@@ -110,22 +151,22 @@ class FreeReelsProvider : DramaProvider {
         if (tabId == "547") {
             return@withContext getFeed(tabId = "547", cursor = cursor)
         }
-        val page = cursor.toIntOrNull()?.coerceAtLeast(1) ?: 1
-        if (page == 1) {
-            val json = execGet("/foryou/feed")
-            val arr = json.optJSONObject("data")?.optJSONArray("items") ?: JSONArray()
-            val items = parseDramaArray(arr)
-            if (items.isNotEmpty()) {
-                return@withContext FeedPage(items = items, nextCursor = "2", hasMore = true)
-            }
+        val path = if (cursor.isBlank()) {
+            "/foryou/feed"
+        } else {
+            "/foryou/feed?next=${URLEncoder.encode(cursor, "UTF-8")}"
         }
-        // Halaman 2+: lanjutkan dari Teater (597) agar scroll Untukmu tidak berhenti di 10 item
-        val teaterPage = (page - 1).coerceAtLeast(1)
-        val feed = getFeed(tabId = "597", cursor = teaterPage.toString())
+        val json = execGet(path)
+        val data = json.optJSONObject("data")
+        val arr = data?.optJSONArray("items") ?: JSONArray()
+        val items = parseDramaArray(arr)
+        val pageInfo = data?.optJSONObject("page_info")
+        val nextToken = pageInfo?.optString("next").orEmpty()
+        val hasMore = (pageInfo?.optBoolean("has_more", false) == true) && nextToken.isNotBlank() && items.isNotEmpty()
         FeedPage(
-            items = feed.items,
-            nextCursor = (page + 1).toString(),
-            hasMore = feed.items.isNotEmpty()
+            items = items,
+            nextCursor = if (hasMore) nextToken else "",
+            hasMore = hasMore
         )
     }
 
