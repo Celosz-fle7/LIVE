@@ -5,6 +5,7 @@ import com.liveStream.app.provider.dramawave.DramaWaveProvider
 import com.liveStream.app.provider.freereels.FreeReelsProvider
 import com.liveStream.app.provider.melolo.MeloloProvider
 import com.liveStream.app.provider.pinedrama.PineDramaProvider
+import com.liveStream.app.provider.shortmax.ShortMaxProvider
 import com.liveStream.contract.DramaProvider
 
 /**
@@ -18,6 +19,7 @@ object ProviderRegistry {
         MeloloProvider(),
         DramaWaveProvider(),
         DramaBoxProvider(),
+        ShortMaxProvider(),
         FakeProvider()
     )
 
