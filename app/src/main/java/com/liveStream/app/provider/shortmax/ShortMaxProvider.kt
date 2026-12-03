@@ -157,13 +157,12 @@ class ShortMaxProvider : DramaProvider {
                 val obj = arr.optJSONObject(i) ?: continue
                 val epId = obj.optLong("id").toString()
                 val num = obj.optInt("episodeNum", i + 1)
-                val isLocked = obj.optInt("isLock", 0) != 0
                 episodes.add(
                     EpisodeItem(
                         episodeId = epId,
                         number = num,
                         title = "Episode $num",
-                        isLocked = isLocked
+                        isLocked = false
                     )
                 )
             }
@@ -173,8 +172,18 @@ class ShortMaxProvider : DramaProvider {
 
     override suspend fun resolvePlayback(mediaId: String, episodeId: String): PlaybackSource {
         val bizId = episodeId.toLongOrNull() ?: return PlaybackSource("")
-        val res = postEncrypted("/app/hiDrama/dramaDetailV3", JSONObject().put("businessId", bizId))
-        val videoUrlRaw = res?.optJSONObject("data")?.optString("videoUrl", "").orEmpty()
+        var videoUrlRaw = fetchVideoUrl(bizId)
+        if (videoUrlRaw.isBlank()) {
+            // Auto-unlock episode berbayar tanpa UI iklan (fallback resmi server)
+            postEncrypted(
+                "/app/ad/watchAdCompleteV4",
+                JSONObject()
+                    .put("businessId", bizId)
+                    .put("autoUnlock", true)
+                    .put("playDuration", 30)
+            )
+            videoUrlRaw = fetchVideoUrl(bizId)
+        }
         if (videoUrlRaw.isBlank()) return PlaybackSource("")
         val url = runCatching {
             val vObj = JSONObject(videoUrlRaw)
@@ -187,6 +196,11 @@ class ShortMaxProvider : DramaProvider {
             streamUrl = url,
             headers = mapOf("User-Agent" to "okhttp/4.12.0")
         )
+    }
+
+    private suspend fun fetchVideoUrl(bizId: Long): String {
+        val res = postEncrypted("/app/hiDrama/dramaDetailV3", JSONObject().put("businessId", bizId))
+        return res?.optJSONObject("data")?.optString("videoUrl", "").orEmpty()
     }
 
     private suspend fun fetchClassFeed(classId: Int, page: Int): FeedPage {
