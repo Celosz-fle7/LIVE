@@ -11,8 +11,8 @@ android {
         applicationId = "com.liveStream.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 39
-        versionName = "0.29.9"
+        versionCode = 40
+        versionName = "0.29.10"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")
