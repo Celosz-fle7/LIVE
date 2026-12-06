@@ -61,25 +61,24 @@ class ShortMaxProvider : DramaProvider {
     )
 
     override suspend fun getForYouTabs(): List<TabSpec> = listOf(
-        TabSpec("retain", "Untukmu", isDefault = true),
+        TabSpec("foryou", "Untukmu", isDefault = true),
         TabSpec("dubbing", "Sulih Suara")
     )
 
     override suspend fun getForYouFeed(tabId: String, cursor: String): FeedPage {
         if (tabId == "dubbing") return search("Dubbing", cursor)
-        val seedId = cursor.toLongOrNull() ?: 5387L
+        val page = cursor.toIntOrNull()?.coerceAtLeast(1) ?: 1
         val res = postEncrypted(
-            "/app/retain/encrypt/list",
-            JSONObject().put("shortPlayId", seedId).put("pageNum", 1).put("pageSize", 10)
+            "/app/forYou/encrypt/getForYouListPageNewV3",
+            JSONObject().put("pageNum", page).put("pageIndex", page).put("pageSize", 10)
         )
-        val arr = res?.optJSONArray("data")
+        val arr = res?.optJSONObject("data")?.optJSONArray("forYouList")
         val items = if (arr != null) parseMediaArray(arr) else emptyList()
         if (items.isEmpty()) return getFeed("5", cursor)
-        val nextSeed = items.lastOrNull()?.mediaId?.takeIf { it != seedId.toString() }.orEmpty()
         return FeedPage(
             items = items.distinctBy { it.mediaId },
-            nextCursor = nextSeed,
-            hasMore = nextSeed.isNotBlank()
+            nextCursor = (page + 1).toString(),
+            hasMore = items.isNotEmpty()
         )
     }
 
