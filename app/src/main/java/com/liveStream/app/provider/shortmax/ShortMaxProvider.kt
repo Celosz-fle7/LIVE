@@ -24,7 +24,8 @@ import java.util.concurrent.TimeUnit
 class ShortMaxProvider : DramaProvider {
     override val id: String = "shortmax"
     override val displayName: String = "ShortMax"
-    override val iconUrl: String = "https://akamai-static.shorttv.live/images/paycover/choice02-3x.png"
+    override val iconUrl: String =
+        "https://play-lh.googleusercontent.com/qFAWc6vT4KKSCK_SAek_9Zr8Q1KQ7wHxLB_AT1pU6fqRFHvUPU7R1ZtlUqD0qdOF17M5jGI50qbJ4n7JQ2FOrto=w240-h480"
 
     private val baseUrl = "https://api.shorttv.live"
     private val client = OkHttpClient.Builder()
@@ -60,12 +61,27 @@ class ShortMaxProvider : DramaProvider {
     )
 
     override suspend fun getForYouTabs(): List<TabSpec> = listOf(
-        TabSpec("5", "Untukmu", isDefault = true),
+        TabSpec("retain", "Untukmu", isDefault = true),
         TabSpec("dubbing", "Sulih Suara")
     )
 
-    override suspend fun getForYouFeed(tabId: String, cursor: String): FeedPage =
-        getFeed(tabId.ifBlank { "5" }, cursor)
+    override suspend fun getForYouFeed(tabId: String, cursor: String): FeedPage {
+        if (tabId == "dubbing") return search("Dubbing", cursor)
+        val seedId = cursor.toLongOrNull() ?: 5387L
+        val res = postEncrypted(
+            "/app/retain/encrypt/list",
+            JSONObject().put("shortPlayId", seedId).put("pageNum", 1).put("pageSize", 10)
+        )
+        val arr = res?.optJSONArray("data")
+        val items = if (arr != null) parseMediaArray(arr) else emptyList()
+        if (items.isEmpty()) return getFeed("5", cursor)
+        val nextSeed = items.lastOrNull()?.mediaId?.takeIf { it != seedId.toString() }.orEmpty()
+        return FeedPage(
+            items = items.distinctBy { it.mediaId },
+            nextCursor = nextSeed,
+            hasMore = nextSeed.isNotBlank()
+        )
+    }
 
     override suspend fun getFilterLadders(): List<FilterLadder> = listOf(
         FilterLadder(
@@ -185,20 +201,32 @@ class ShortMaxProvider : DramaProvider {
                     .put("autoUnlock", true)
                     .put("playDuration", 30)
             )
-            // Status 20028: Sequential Level Progression Gate -> catch up previous episodes
+            // Status 20028: Sequential Level Progression Gate -> catch up from lockBegin
             if (unlockRes?.optInt("status", -1) == 20028) {
                 val eps = getEpisodes(mediaId, "").episodes
                 val targetIdx = eps.indexOfFirst { it.episodeId.toLongOrNull() == bizId }
                 if (targetIdx > 0) {
-                    for (i in 0..targetIdx) {
+                    val lockBegin = fetchLockBegin(mediaId.toLongOrNull() ?: 0L)
+                    val startIdx = (lockBegin - 2).coerceIn(0, targetIdx)
+                    for (i in startIdx..targetIdx) {
                         val epBizId = eps[i].episodeId.toLongOrNull() ?: continue
-                        postEncrypted(
+                        val stepRes = postEncrypted(
                             "/app/ad/watchAdCompleteV4",
                             JSONObject()
                                 .put("businessId", epBizId)
                                 .put("autoUnlock", true)
                                 .put("playDuration", 30)
                         )
+                        if (stepRes?.optInt("status", -1) == 20007) {
+                            ensureToken(forceNewDevice = true)
+                            postEncrypted(
+                                "/app/ad/watchAdCompleteV4",
+                                JSONObject()
+                                    .put("businessId", epBizId)
+                                    .put("autoUnlock", true)
+                                    .put("playDuration", 30)
+                            )
+                        }
                     }
                 }
             }
@@ -216,6 +244,12 @@ class ShortMaxProvider : DramaProvider {
             streamUrl = url,
             headers = mapOf("User-Agent" to "okhttp/4.12.0")
         )
+    }
+
+    private suspend fun fetchLockBegin(shortPlayId: Long): Int {
+        if (shortPlayId <= 0L) return 1
+        val res = postEncrypted("/app/hiShortPlay/shortPlayDetail", JSONObject().put("shortPlayId", shortPlayId))
+        return res?.optJSONObject("data")?.optInt("lockBegin", 1)?.coerceAtLeast(1) ?: 1
     }
 
     private suspend fun fetchVideoUrl(bizId: Long): String {
