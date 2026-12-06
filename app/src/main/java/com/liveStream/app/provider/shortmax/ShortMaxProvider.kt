@@ -32,9 +32,13 @@ class ShortMaxProvider : DramaProvider {
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
-    private val deviceId: String = UUID.randomUUID().toString().replace("-", "")
+    @Volatile
+    private var deviceId: String = UUID.randomUUID().toString().replace("-", "").take(16)
     @Volatile
     private var authToken: String = ""
+    @Volatile
+    private var rc4Key: String = ShortMaxCrypto.DEFAULT_RC4_KEY
+    private val tokenMutex = kotlinx.coroutines.sync.Mutex()
 
     private val classIdMap = mapOf(
         "5" to 200001,
@@ -103,7 +107,7 @@ class ShortMaxProvider : DramaProvider {
                 if (page == 1) {
                     val tabNum = tabId.toIntOrNull() ?: 0
                     val res = postEncrypted(
-                        "/app/homeData/getTabHomeData",
+                        "/app/homeData/encrypt/getTabHomeData",
                         JSONObject().put("tabId", tabNum).put("pageNum", 1).put("pageSize", 20)
                     )
                     val banners = res?.optJSONObject("data")
@@ -174,14 +178,30 @@ class ShortMaxProvider : DramaProvider {
         val bizId = episodeId.toLongOrNull() ?: return PlaybackSource("")
         var videoUrlRaw = fetchVideoUrl(bizId)
         if (videoUrlRaw.isBlank()) {
-            // Auto-unlock episode berbayar tanpa UI iklan (fallback resmi server)
-            postEncrypted(
+            val unlockRes = postEncrypted(
                 "/app/ad/watchAdCompleteV4",
                 JSONObject()
                     .put("businessId", bizId)
                     .put("autoUnlock", true)
                     .put("playDuration", 30)
             )
+            // Status 20028: Sequential Level Progression Gate -> catch up previous episodes
+            if (unlockRes?.optInt("status", -1) == 20028) {
+                val eps = getEpisodes(mediaId, "").episodes
+                val targetIdx = eps.indexOfFirst { it.episodeId.toLongOrNull() == bizId }
+                if (targetIdx > 0) {
+                    for (i in 0..targetIdx) {
+                        val epBizId = eps[i].episodeId.toLongOrNull() ?: continue
+                        postEncrypted(
+                            "/app/ad/watchAdCompleteV4",
+                            JSONObject()
+                                .put("businessId", epBizId)
+                                .put("autoUnlock", true)
+                                .put("playDuration", 30)
+                        )
+                    }
+                }
+            }
             videoUrlRaw = fetchVideoUrl(bizId)
         }
         if (videoUrlRaw.isBlank()) return PlaybackSource("")
@@ -246,20 +266,85 @@ class ShortMaxProvider : DramaProvider {
         return out
     }
 
-    private suspend fun ensureToken() {
-        if (authToken.isNotBlank()) return
-        val res = postRaw("/app/user/guestLogin", JSONObject().put("deviceId", deviceId), withAuth = false)
-        val token = res?.optJSONObject("data")?.optString("token", "").orEmpty()
-        if (token.isNotBlank()) authToken = token
+    private suspend fun ensureToken(forceNewDevice: Boolean = false) {
+        if (!forceNewDevice && authToken.isNotBlank()) return
+        tokenMutex.lock()
+        try {
+            if (!forceNewDevice && authToken.isNotBlank()) return
+            if (forceNewDevice) {
+                deviceId = UUID.randomUUID().toString().replace("-", "").take(16)
+                authToken = ""
+            }
+            performInitLogin()
+        } finally {
+            tokenMutex.unlock()
+        }
+    }
+
+    private suspend fun performInitLogin() = withContext(Dispatchers.IO) {
+        runCatching {
+            val seq = UUID.randomUUID().toString()
+            val curDevId = deviceId
+            val newKey = ShortMaxCrypto.generateRandomRc4Key(32)
+            val secretKey = ShortMaxCrypto.rsaEncryptPkcs1(newKey)
+            val md5Hex = ShortMaxCrypto.md5Hex("$curDevId$seq${secretKey}34")
+            val traceParam = ShortMaxCrypto.encryptHex(md5Hex, newKey)
+            val body = JSONObject()
+                .put("deviceCode", curDevId)
+                .put("seq", seq)
+                .put("secretKey", secretKey)
+                .toString()
+
+            val req = Request.Builder()
+                .url("$baseUrl/app/login/v4/initLogin")
+                .post(body.toRequestBody("application/json;charset=utf-8".toMediaType()))
+                .header("isEncrypt", "false")
+                .header("channel", "googleplay")
+                .header("deviceId", curDevId)
+                .header("clientPlatform", "android")
+                .header("TraceId", seq)
+                .header("TraceParam", traceParam)
+                .header("language", "id")
+                .header("locale", "id_ID")
+                .header("timeZone", "Asia/Jakarta")
+                .header("model", "2201116PG")
+                .header("systemVersion", "14")
+                .header("androidVersion", "34")
+                .header("mcc", "510")
+                .header("environment", "prod")
+                .header("buildValue", "328")
+                .header("afVersion", "1")
+                .header("hasProxy", "false")
+                .header("resolution", "1080x2400")
+                .header("system_country_code", "ID")
+                .header("isR", "false")
+                .header("isE", "false")
+                .header("isD", "false")
+                .header("vefCode", ShortMaxCrypto.calculateVefCode(curDevId))
+                .header("User-Agent", "okhttp/4.11.0")
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (raw.isNotBlank()) {
+                    val json = JSONObject(raw)
+                    val tok = json.optJSONObject("data")?.optString("token", "").orEmpty()
+                    if (tok.isNotBlank()) {
+                        authToken = tok
+                        rc4Key = newKey
+                    }
+                }
+            }
+        }
     }
 
     private suspend fun postEncrypted(path: String, payload: JSONObject): JSONObject? {
         ensureToken()
         val res = postRaw(path, payload, withAuth = true)
         val status = res?.optInt("status", -1) ?: -1
-        if (status == 20001 || status == 20002) {
+        if (status == 20001 || status == 20002 || status == 20007) {
             authToken = ""
-            ensureToken()
+            ensureToken(forceNewDevice = (status == 20007))
             return postRaw(path, payload, withAuth = true)
         }
         return res
@@ -268,20 +353,23 @@ class ShortMaxProvider : DramaProvider {
     private suspend fun postRaw(path: String, payload: JSONObject, withAuth: Boolean): JSONObject? =
         withContext(Dispatchers.IO) {
             runCatching {
-                val encBody = ShortMaxCrypto.encryptHex(payload.toString())
+                val activeKey = rc4Key
+                val curDevId = deviceId
+                val encBody = ShortMaxCrypto.encryptHex(payload.toString(), activeKey)
                 val reqBuilder = Request.Builder()
                     .url("$baseUrl$path")
                     .post(encBody.toRequestBody("application/json;charset=utf-8".toMediaType()))
                     .header("User-Agent", "okhttp/4.12.0")
+                    .header("appVersion", "2.28.1")
                     .header("isEncrypt", "true")
                     .header("channel", "googleplay")
-                    .header("deviceId", deviceId)
+                    .header("deviceId", curDevId)
                     .header("clientPlatform", "android")
                     .header("language", "id")
                     .header("locale", "id_ID")
                     .header("system_country_code", "ID")
                     .header("timeZone", "Asia/Jakarta")
-                    .header("vefCode", ShortMaxCrypto.calculateVefCode(deviceId))
+                    .header("vefCode", ShortMaxCrypto.calculateVefCode(curDevId))
                 if (withAuth && authToken.isNotBlank()) {
                     reqBuilder.header("Authorization", authToken)
                 }
@@ -291,7 +379,7 @@ class ShortMaxProvider : DramaProvider {
                     val wrapper = JSONObject(raw)
                     val resultHex = wrapper.optString("result", "")
                     if (resultHex.isNotBlank()) {
-                        JSONObject(ShortMaxCrypto.decryptHex(resultHex))
+                        JSONObject(ShortMaxCrypto.decryptHex(resultHex, activeKey))
                     } else {
                         wrapper
                     }
